@@ -12428,19 +12428,25 @@ namespace Opc.Ua.Server
         /// <summary>
         /// Called when a session is activated and the user identity has changed.
         /// Invalidates cached role permissions for all monitored items belonging to the session
-        /// so that permissions are re-evaluated on the next data change notification.
+        /// so that permissions are re-evaluated on the next data change notification, and
+        /// queues the current values again for the new identity.
         /// </summary>
-        public virtual ValueTask SessionActivatedAsync(
+        public virtual async ValueTask SessionActivatedAsync(
             OperationContext context,
             NodeId sessionId,
             CancellationToken cancellationToken = default)
         {
-            foreach (MonitoredNode2 monitoredNode in MonitoredNodes.Values)
+            MonitoredNode2[] monitoredNodes = [.. MonitoredNodes.Values];
+            foreach (MonitoredNode2 monitoredNode in monitoredNodes)
             {
                 monitoredNode.InvalidatePermissionCacheForSession(sessionId);
             }
 
-            return default;
+            foreach (MonitoredNode2 monitoredNode in monitoredNodes)
+            {
+                await monitoredNode.QueueValuesForSessionAsync(SystemContext, sessionId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
         }
 
         /// <summary>
