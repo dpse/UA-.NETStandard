@@ -2648,6 +2648,10 @@ namespace Opc.Ua.Client
 
             ActivateSessionResponse response;
             ByteString activationRequestNonce = serverNonce;
+
+            Subscriptions.SubscriptionManager? subscriptionManager =
+                (m_engine as DefaultSubscriptionEngine)?.SubscriptionManager as Subscriptions.SubscriptionManager;
+            subscriptionManager?.OnSessionActivating();
             try
             {
                 RequestHeader? requestHeader = CreateRequestHeaderForActivateSession(
@@ -2674,6 +2678,10 @@ namespace Opc.Ua.Client
             {
                 m_userTokenSecurityPolicyUri = previousUserTokenSecurityPolicyUri;
                 throw;
+            }
+            finally
+            {
+                subscriptionManager?.OnSessionActivationCompleted();
             }
 
             // save nonce and new values.
