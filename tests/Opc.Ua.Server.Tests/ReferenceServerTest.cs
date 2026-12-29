@@ -3835,6 +3835,54 @@ namespace Opc.Ua.Server.Tests
         }
 
         /// <summary>
+        /// After a user change on the session, a monitored value that does not change is
+        /// reported to the new user again: the server discarded the notifications that were
+        /// authorized for the previous user (Part 4 5.13.2.1).
+        /// </summary>
+        [Test]
+        [DependsOnTest(nameof(TranslateBrowsePathAsync), AllowFailure = true)]
+        public async Task IdentityChangeReportsCurrentValueAgainAsync()
+        {
+            var services = new ServerTestServices(m_server, m_secureChannelContext);
+            await CreateSubscriptionWithItemAsync(services, new NodeId("Scalar_Static_Int32", 2)).ConfigureAwait(false);
+            List<DataValue> initial = await PublishValuesAsync(services, 1).ConfigureAwait(false);
+            Assert.That(initial, Has.Count.EqualTo(1), "The initial value must be reported.");
+
+            await ActivateSessionAsync(new ExtensionObject(CreateUserNameToken("user1", "password")))
+                .ConfigureAwait(false);
+
+            List<DataValue> afterChange = await PublishValuesAsync(services, 3).ConfigureAwait(false);
+            Assert.That(afterChange, Has.Count.EqualTo(1),
+                "The current value must be reported once to the new user.");
+            Assert.That(StatusCode.IsGood(afterChange[0].StatusCode), Is.True);
+            Assert.That(afterChange[0].WrappedValue, Is.EqualTo(initial[0].WrappedValue));
+        }
+
+        /// <summary>
+        /// A value that the previous user could read is not reported to a new user who may
+        /// not read it.
+        /// </summary>
+        [Test]
+        [DependsOnTest(nameof(TranslateBrowsePathAsync), AllowFailure = true)]
+        public async Task IdentityChangeDoesNotReportValueToUserWithoutReadAccessAsync()
+        {
+            await ActivateSessionAsync(new ExtensionObject(CreateUserNameToken("user1", "password")))
+                .ConfigureAwait(false);
+            var services = new ServerTestServices(m_server, m_secureChannelContext);
+            var restrictedNodeId = new NodeId("AccessRights_RolePermissions_AuthenticatedUser", 2);
+            await CreateSubscriptionWithItemAsync(services, restrictedNodeId).ConfigureAwait(false);
+            List<DataValue> initial = await PublishValuesAsync(services, 1).ConfigureAwait(false);
+            Assert.That(initial, Has.Count.EqualTo(1), "The initial value must be reported.");
+            Assert.That(StatusCode.IsGood(initial[0].StatusCode), Is.True);
+
+            await ActivateSessionAsync(default).ConfigureAwait(false);
+
+            List<DataValue> afterChange = await PublishValuesAsync(services, 3).ConfigureAwait(false);
+            Assert.That(afterChange.Where(value => StatusCode.IsGood(value.StatusCode)), Is.Empty,
+                "The restricted value must not be delivered to the anonymous user.");
+        }
+
+        /// <summary>
         /// Returns <c>true</c> if any <see cref="DataChangeNotification"/> in the given
         /// <paramref name="message"/> contains a <see cref="MonitoredItemNotification"/>
         /// with the specified <paramref name="clientHandle"/>.
@@ -3881,6 +3929,85 @@ namespace Opc.Ua.Server.Tests
                         }
                     }
                 }
+            }
+
+            return values;
+        }
+
+        private UserNameIdentityToken CreateUserNameToken(string userName, string password)
+        {
+            UserTokenPolicy userNamePolicy = m_secureChannelContext.EndpointDescription!.UserIdentityTokens.Find(
+                policy => policy.TokenType == UserTokenType.UserName)
+                ?? throw new AssertionException("The endpoint must advertise a Username token policy.");
+            return new UserNameIdentityToken
+            {
+                UserName = userName,
+                Password = System.Text.Encoding.UTF8.GetBytes(password).ToByteString(),
+                PolicyId = userNamePolicy.PolicyId
+            };
+        }
+
+        private async Task ActivateSessionAsync(ExtensionObject identityToken)
+        {
+            m_requestHeader.Timestamp = DateTimeUtc.Now;
+            ActivateSessionResponse response = await m_server.ActivateSessionAsync(
+                m_secureChannelContext,
+                m_requestHeader,
+                default,
+                [],
+                [],
+                identityToken,
+                null,
+                RequestLifetime.None).ConfigureAwait(false);
+            ServerFixtureUtils.ValidateResponse(response.ResponseHeader);
+        }
+
+        private async Task CreateSubscriptionWithItemAsync(ServerTestServices services, NodeId nodeId)
+        {
+            m_requestHeader.Timestamp = DateTimeUtc.Now;
+            CreateSubscriptionResponse subscription = await services.CreateSubscriptionAsync(
+                m_requestHeader, 100, 100, 5, 0, true, 0).ConfigureAwait(false);
+            ServerFixtureUtils.ValidateResponse(subscription.ResponseHeader);
+            ArrayOf<MonitoredItemCreateRequest> monitoredItems =
+            [
+                new MonitoredItemCreateRequest
+                {
+                    ItemToMonitor = new ReadValueId { NodeId = nodeId, AttributeId = Attributes.Value },
+                    MonitoringMode = MonitoringMode.Reporting,
+                    RequestedParameters = new MonitoringParameters
+                    {
+                        ClientHandle = 1,
+                        SamplingInterval = 0,
+                        QueueSize = 1,
+                        DiscardOldest = true
+                    }
+                }
+            ];
+            m_requestHeader.Timestamp = DateTimeUtc.Now;
+            CreateMonitoredItemsResponse items = await services.CreateMonitoredItemsAsync(
+                m_requestHeader, subscription.SubscriptionId, TimestampsToReturn.Both, monitoredItems).ConfigureAwait(false);
+            ServerFixtureUtils.ValidateResponse(items.ResponseHeader, items.Results, monitoredItems);
+            Assert.That(StatusCode.IsGood(items.Results[0].StatusCode), Is.True);
+        }
+
+        private async Task<List<DataValue>> PublishValuesAsync(ServerTestServices services, int publishCount)
+        {
+            var values = new List<DataValue>();
+            ArrayOf<SubscriptionAcknowledgement> acknowledgements = [];
+            for (int i = 0; i < publishCount; i++)
+            {
+                m_requestHeader.Timestamp = DateTimeUtc.Now;
+                PublishResponse response = await services.PublishAsync(m_requestHeader, acknowledgements)
+                    .ConfigureAwait(false);
+                ServerFixtureUtils.ValidateResponse(response.ResponseHeader);
+                acknowledgements = response.NotificationMessage.NotificationData.Count == 0
+                    ? []
+                    : [new SubscriptionAcknowledgement
+                    {
+                        SubscriptionId = response.SubscriptionId,
+                        SequenceNumber = response.NotificationMessage.SequenceNumber
+                    }];
+                values.AddRange(GetDataChangeValuesForClientHandle(response.NotificationMessage, 1));
             }
 
             return values;
