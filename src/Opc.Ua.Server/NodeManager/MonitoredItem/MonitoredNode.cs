@@ -2881,6 +2881,37 @@ namespace Opc.Ua.Server
         }
 
         /// <summary>
+        /// Reads the value again for every enabled data change item of the specified session
+        /// and queues it. Call this when the session's user identity changes: the items
+        /// discarded the notifications that were queued for the previous user.
+        /// </summary>
+        /// <param name="context">The system context.</param>
+        /// <param name="sessionId">The NodeId of the session whose identity has changed.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        public async ValueTask QueueValuesForSessionAsync(
+            ISystemContext context,
+            NodeId sessionId,
+            CancellationToken cancellationToken = default)
+        {
+            foreach (KeyValuePair<uint, ISampledDataChangeMonitoredItem> kvp in m_dataChangeMonitoredItems)
+            {
+                ISampledDataChangeMonitoredItem monitoredItem = kvp.Value;
+                if (monitoredItem?.Session?.Id.Equals(sessionId) == true &&
+                    monitoredItem.MonitoringMode != MonitoringMode.Disabled)
+                {
+                    try
+                    {
+                        await QueueValueAsync(context, Node, monitoredItem, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        m_logger?.MonitoredNode2IdentityChangeRequeueFailed(e, monitoredItem.Id);
+                    }
+                }
+            }
+        }
+
+        /// <summary>
         /// The stamp of every cached permission verdict of the node. It moves when the node
         /// invalidates its caches and when the namespace default permissions
         /// (<c>DefaultRolePermissions</c>, <c>DefaultUserRolePermissions</c> or
@@ -3641,5 +3672,19 @@ namespace Opc.Ua.Server
             this ILogger logger,
             long events,
             long deliveries);
+
+        /// <summary>
+        /// Logs that the current value of a monitored item could not be reported again after
+        /// the user identity of its session changed.
+        /// </summary>
+        /// <param name="logger">The logger receiving the diagnostic message.</param>
+        /// <param name="ex">The exception that caused the failure.</param>
+        /// <param name="monitoredItemId">The id of the monitored item.</param>
+        [LoggerMessage(EventId = ServerEventIds.MonitoredNode + 7, Level = LogLevel.Warning,
+            Message = "MonitoredNode2 could not report the current value of item {MonitoredItemId} after an identity change.")]
+        public static partial void MonitoredNode2IdentityChangeRequeueFailed(
+            this ILogger logger,
+            Exception ex,
+            uint monitoredItemId);
     }
 }
