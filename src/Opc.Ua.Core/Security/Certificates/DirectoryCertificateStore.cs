@@ -38,6 +38,7 @@ namespace Opc.Ua
         private const string kPfxExtension = ".pfx";
         private const string kCertSearchString = "*.der";
         private const string kPemCertSearchString = "*.pem";
+        private const int kMaxCommonNameBytes = 128;
 
         /// <summary>
         /// Initializes a store for a directory path.
@@ -1763,12 +1764,27 @@ namespace Opc.Ua
 
             var fileName = new StringBuilder();
 
-            // remove any special characters.
+            // remove any special characters and keep the file name below 255 bytes.
+            int nameBytes = 0;
             for (int ii = 0; ii < commonName.Length; ii++)
             {
                 char ch = commonName[ii];
+                int length = char.IsSurrogatePair(commonName, ii) ? 2 : 1;
 
-                if ("<>:\"/\\|?*".Contains(ch, StringComparison.Ordinal))
+                nameBytes += Encoding.UTF8.GetByteCount(commonName[ii..(ii + length)]);
+                if (nameBytes > kMaxCommonNameBytes)
+                {
+                    break;
+                }
+
+                if (length == 2)
+                {
+                    fileName.Append(ch).Append(commonName[++ii]);
+                    continue;
+                }
+
+                if (char.IsControl(ch) || char.IsSurrogate(ch) ||
+                    "<>:\"/\\|?*".Contains(ch, StringComparison.Ordinal))
                 {
                     ch = '+';
                 }
