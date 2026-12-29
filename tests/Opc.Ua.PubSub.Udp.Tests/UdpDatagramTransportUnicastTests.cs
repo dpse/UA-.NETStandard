@@ -171,6 +171,112 @@ namespace Opc.Ua.PubSub.Udp.Tests
         }
 
         [Test]
+        public async Task LoopbackUnicast_SendOnlyKeepsSendingWhileNobodyListens()
+        {
+            int port;
+            try
+            {
+                port = UdpIntegrationTestHelpers.ReserveEphemeralPort(IPAddress.Loopback);
+            }
+            catch (SocketException ex)
+            {
+                Assert.Ignore($"Loopback UDP socket bind failed: {ex.Message}");
+                return;
+            }
+
+            string url = $"opc.udp://127.0.0.1:{port}";
+            UdpEndpoint endpoint = UdpEndpointParser.Parse(url);
+            await using var sender = new UdpDatagramTransport(
+                UdpIntegrationTestHelpers.NewConnection(url, "Publisher"),
+                endpoint,
+                PubSubTransportDirection.Send,
+                networkInterface: null,
+                NUnitTelemetryContext.Create(),
+                TimeProvider.System,
+                UdpIntegrationTestHelpers.LoopbackOptions());
+
+            try
+            {
+                await sender.OpenAsync().ConfigureAwait(false);
+            }
+            catch (SocketException ex)
+            {
+                Assert.Ignore($"UDP open failed: {ex.Message}");
+                return;
+            }
+
+            byte[] payload = [0x01];
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                // The ICMP port unreachable of the previous datagram arrives
+                // within this delay on loopback.
+                await sender.SendAsync(payload).ConfigureAwait(false);
+                await Task.Delay(50).ConfigureAwait(false);
+            }
+        }
+
+        [Test]
+        public async Task LoopbackUnicast_PublishesPayloadToSubscriberThatStartsLate()
+        {
+            int port;
+            try
+            {
+                port = UdpIntegrationTestHelpers.ReserveEphemeralPort(IPAddress.Loopback);
+            }
+            catch (SocketException ex)
+            {
+                Assert.Ignore($"Loopback UDP socket bind failed: {ex.Message}");
+                return;
+            }
+
+            string url = $"opc.udp://127.0.0.1:{port}";
+            UdpEndpoint endpoint = UdpEndpointParser.Parse(url);
+            UdpTransportOptions options = UdpIntegrationTestHelpers.LoopbackOptions();
+            ITelemetryContext telemetry = NUnitTelemetryContext.Create();
+
+            await using var sender = new UdpDatagramTransport(
+                UdpIntegrationTestHelpers.NewConnection(url, "Publisher"),
+                endpoint,
+                PubSubTransportDirection.Send,
+                networkInterface: null,
+                telemetry,
+                TimeProvider.System,
+                options);
+            await using var receiver = new UdpDatagramTransport(
+                UdpIntegrationTestHelpers.NewConnection(url, "Subscriber"),
+                endpoint,
+                PubSubTransportDirection.Receive,
+                networkInterface: null,
+                telemetry,
+                TimeProvider.System,
+                options);
+
+            byte[] first = [0x01];
+            byte[] payload = [0x02, 0x02];
+            try
+            {
+                // Nobody listens yet: the first datagram causes an ICMP port
+                // unreachable before the receiver opens.
+                await sender.OpenAsync().ConfigureAwait(false);
+                await sender.SendAsync(first).ConfigureAwait(false);
+                await Task.Delay(50).ConfigureAwait(false);
+                await receiver.OpenAsync().ConfigureAwait(false);
+            }
+            catch (SocketException ex)
+            {
+                Assert.Ignore($"Unicast loopback open failed: {ex.Message}");
+                return;
+            }
+
+            await sender.SendAsync(payload).ConfigureAwait(false);
+            PubSubTransportFrame? frame = await UdpIntegrationTestHelpers.ReceiveOneAsync(
+                receiver,
+                TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            Assert.That(frame, Is.Not.Null);
+            Assert.That(frame!.Value.Payload.ToArray(), Is.EqualTo(payload));
+        }
+
+        [Test]
         public async Task TransportPublishesIsConnected()
         {
             int port;

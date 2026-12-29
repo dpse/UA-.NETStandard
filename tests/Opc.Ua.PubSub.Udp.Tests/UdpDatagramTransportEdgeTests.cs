@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Net;
 using System.Net.Sockets;
 using System.Threading;
@@ -252,6 +253,67 @@ namespace Opc.Ua.PubSub.Udp.Tests
             Assert.That(
                 async () => await transport.SendAsync(payload, cancellationToken: cts.Token).ConfigureAwait(false),
                 Throws.InstanceOf<OperationCanceledException>());
+        }
+
+        [Test]
+        public async Task SendRepeatsDatagramAfterConnectionRefused()
+        {
+            const string url = "opc.udp://192.0.2.20:4840";
+            var io = new RefusingDatagramIo(SocketError.ConnectionRefused, failures: 1);
+            await using var transport = new UdpDatagramTransport(
+                UdpIntegrationTestHelpers.NewConnection(url), UdpEndpointParser.Parse(url),
+                PubSubTransportDirection.Send, null, NUnitTelemetryContext.Create(), TimeProvider.System,
+                UdpIntegrationTestHelpers.LoopbackOptions(), null,
+                useConnectedUnicastClient: false, trackLastSeenUnicastPeer: false, datagramIo: io);
+            await transport.OpenAsync().ConfigureAwait(false);
+            byte[] payload = [0x02, 0x02];
+
+            await transport.SendAsync(payload).ConfigureAwait(false);
+
+            Assert.That(io.Attempts, Is.EqualTo(2));
+            Assert.That(io.Sent, Has.Count.EqualTo(1));
+            Assert.That(io.Sent[0], Is.EqualTo(payload));
+        }
+
+        [Test]
+        public async Task SendThrowsSecondConnectionRefused()
+        {
+            const string url = "opc.udp://192.0.2.20:4840";
+            var io = new RefusingDatagramIo(SocketError.ConnectionRefused, failures: 2);
+            await using var transport = new UdpDatagramTransport(
+                UdpIntegrationTestHelpers.NewConnection(url), UdpEndpointParser.Parse(url),
+                PubSubTransportDirection.Send, null, NUnitTelemetryContext.Create(), TimeProvider.System,
+                UdpIntegrationTestHelpers.LoopbackOptions(), null,
+                useConnectedUnicastClient: false, trackLastSeenUnicastPeer: false, datagramIo: io);
+            await transport.OpenAsync().ConfigureAwait(false);
+            byte[] payload = [0x02, 0x02];
+
+            Assert.That(
+                async () => await transport.SendAsync(payload).ConfigureAwait(false),
+                Throws.TypeOf<SocketException>()
+                    .With.Property(nameof(SocketException.SocketErrorCode)).EqualTo(SocketError.ConnectionRefused));
+            Assert.That(io.Attempts, Is.EqualTo(2));
+            Assert.That(io.Sent, Is.Empty);
+        }
+
+        [Test]
+        public async Task SendDoesNotRepeatDatagramAfterOtherSocketError()
+        {
+            const string url = "opc.udp://192.0.2.20:4840";
+            var io = new RefusingDatagramIo(SocketError.HostUnreachable, failures: 1);
+            await using var transport = new UdpDatagramTransport(
+                UdpIntegrationTestHelpers.NewConnection(url), UdpEndpointParser.Parse(url),
+                PubSubTransportDirection.Send, null, NUnitTelemetryContext.Create(), TimeProvider.System,
+                UdpIntegrationTestHelpers.LoopbackOptions(), null,
+                useConnectedUnicastClient: false, trackLastSeenUnicastPeer: false, datagramIo: io);
+            await transport.OpenAsync().ConfigureAwait(false);
+            byte[] payload = [0x02, 0x02];
+
+            Assert.That(
+                async () => await transport.SendAsync(payload).ConfigureAwait(false),
+                Throws.TypeOf<SocketException>()
+                    .With.Property(nameof(SocketException.SocketErrorCode)).EqualTo(SocketError.HostUnreachable));
+            Assert.That(io.Attempts, Is.EqualTo(1));
         }
 
         [Test]
@@ -510,6 +572,36 @@ namespace Opc.Ua.PubSub.Udp.Tests
             }
 
             Assert.That(async () => await transport.CloseAsync().ConfigureAwait(false), Throws.Nothing);
+        }
+
+        private sealed class RefusingDatagramIo(SocketError error, int failures) : IUdpDatagramIo
+        {
+            private int m_failures = failures;
+
+            public int Attempts { get; private set; }
+
+            public List<byte[]> Sent { get; } = [];
+
+            public ValueTask SendAsync(
+                ReadOnlyMemory<byte> payload, IPEndPoint destination, CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                Attempts++;
+                if (m_failures > 0)
+                {
+                    m_failures--;
+                    throw new SocketException((int)error);
+                }
+                Sent.Add(payload.ToArray());
+                return default;
+            }
+
+            public async ValueTask<SocketReceiveMessageFromResult> ReceiveAsync(
+                Memory<byte> buffer, CancellationToken cancellationToken)
+            {
+                await Task.Delay(Timeout.Infinite, cancellationToken).ConfigureAwait(false);
+                return default;
+            }
         }
     }
 }
