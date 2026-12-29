@@ -1224,8 +1224,14 @@ namespace Opc.Ua.Server
             if (ResourceManager.CanTranslateValue(value.WrappedValue) &&
                 m_server.TryGetResourceManager() is { } resourceManager)
             {
+                ArrayOf<string> preferredLocales = context.PreferredLocales;
+                if (context.Session?.PreferredLocales is string[] sessionLocales)
+                {
+                    preferredLocales = sessionLocales;
+                }
+
                 value = value.WithWrappedValue(
-                    resourceManager.TranslateValue(context.PreferredLocales, value.WrappedValue));
+                    resourceManager.TranslateValue(preferredLocales, value.WrappedValue));
             }
 
             // apply timestamp filter.
