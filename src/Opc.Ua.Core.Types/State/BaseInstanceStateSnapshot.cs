@@ -50,6 +50,22 @@ namespace Opc.Ua
         }
 
         /// <summary>
+        /// Returns a new snapshot that shares the content and handle, so an event queue that
+        /// already holds this snapshot does not drop the copy as a duplicate.
+        /// </summary>
+        internal InstanceStateSnapshot CreateCopy()
+        {
+            return new InstanceStateSnapshot
+            {
+                Handle = Handle,
+                ConditionEventId = ConditionEventId,
+                ConditionEvent = ConditionEvent,
+                m_typeDefinitionId = m_typeDefinitionId,
+                m_snapshot = m_snapshot
+            };
+        }
+
+        /// <summary>
         /// Sets the value for a child. Adds it if it does not already exist.
         /// </summary>
         /// <param name="browseName">The BrowseName.</param>
