@@ -770,6 +770,43 @@ namespace Opc.Ua.Types.Tests.Nodes
             Assert.That(typeInfo.IsUnknown, Is.False);
         }
 
+        [Test]
+        public void IsInstanceOfDataTypeAcceptsNullExtensionObjectForStructureSubtype()
+        {
+            m_typeTable.AddSubtype(Ua.DataTypeIds.Structure, NodeId.Null);
+            m_typeTable.AddSubtype(s_dataTypeId, Ua.DataTypeIds.Structure);
+
+            var typeInfo = TypeInfo.IsInstanceOfDataType(
+                new Variant(ExtensionObject.Null),
+                s_dataTypeId,
+                ValueRanks.Scalar,
+                m_namespaceTable,
+                m_typeTable);
+
+            Assert.That(typeInfo.IsUnknown, Is.False);
+            Assert.That(typeInfo.BuiltInType, Is.EqualTo(BuiltInType.ExtensionObject));
+        }
+
+        [Test]
+        public void IsInstanceOfDataTypeAcceptsNullExtensionObjectElementInStructureArray()
+        {
+            m_typeTable.AddSubtype(Ua.DataTypeIds.Structure, NodeId.Null);
+            m_typeTable.AddSubtype(s_dataTypeId, Ua.DataTypeIds.Structure);
+            var extension = new ExtensionObject(
+                new ExpandedNodeId(s_dataTypeId),
+                ByteString.From([1, 2, 3]));
+            ExtensionObject[] elements = [extension, ExtensionObject.Null];
+
+            var typeInfo = TypeInfo.IsInstanceOfDataType(
+                new Variant(elements.ToArrayOf()),
+                s_dataTypeId,
+                ValueRanks.OneDimension,
+                m_namespaceTable,
+                m_typeTable);
+
+            Assert.That(typeInfo.IsUnknown, Is.False);
+        }
+
         [TestCase(DataTypes.Decimal, true)]
         [TestCase(DataTypes.Number, true)]
         [TestCase(DataTypes.BaseDataType, true)]
