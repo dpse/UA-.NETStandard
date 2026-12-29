@@ -292,6 +292,109 @@ namespace Opc.Ua.Client.Tests
         }
 
         /// <summary>
+        /// The server rejects with Bad_UserAccessDenied a Publish request that it admitted
+        /// before the session's own ActivateSession changed the user. The client caused
+        /// that itself, so it is not counted as a bad Publish request.
+        /// </summary>
+        [Test]
+        [CancelAfter(60_000)]
+        public async Task PublishRejectedAfterOwnUserChangeIsNotCountedAsBadRequestAsync(CancellationToken ct)
+        {
+            const uint kSubscriptionId = 11;
+            await using var harness = new SessionChannelHarness();
+            ConfiguredEndpoint endpoint = SessionChannelHarness.CreateEndpoint();
+            ScriptedChannel channel = harness.CreateOpenedStandaloneChannel(endpoint);
+            var publishParked = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var userChanged = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var publishAfterChange = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int activations = 0;
+
+            channel.RequestHandler = async (request, requestCt) =>
+            {
+                switch (request)
+                {
+                    case CreateSubscriptionRequest create:
+                        return new CreateSubscriptionResponse
+                        {
+                            ResponseHeader = channel.CreateGoodHeader(),
+                            SubscriptionId = kSubscriptionId,
+                            RevisedPublishingInterval = create.RequestedPublishingInterval,
+                            RevisedLifetimeCount = create.RequestedLifetimeCount,
+                            RevisedMaxKeepAliveCount = create.RequestedMaxKeepAliveCount
+                        };
+                    case SetPublishingModeRequest publishing:
+                        return new SetPublishingModeResponse
+                        {
+                            ResponseHeader = channel.CreateGoodHeader(),
+                            Results = publishing.SubscriptionIds.ConvertAll(_ => StatusCodes.Good)
+                        };
+                    case DeleteSubscriptionsRequest delete:
+                        return new DeleteSubscriptionsResponse
+                        {
+                            ResponseHeader = channel.CreateGoodHeader(),
+                            Results = delete.SubscriptionIds.ConvertAll(_ => StatusCodes.Good)
+                        };
+                    case ActivateSessionRequest:
+                        // The first activation opens the session, the second changes the user.
+                        if (Interlocked.Increment(ref activations) > 1)
+                        {
+                            userChanged.TrySetResult(true);
+                        }
+                        return channel.CreateResponse(request);
+                    case PublishRequest publish:
+                        if (!userChanged.Task.IsCompleted)
+                        {
+                            // The server holds the request and rejects it once the user changed.
+                            publishParked.TrySetResult(true);
+                            await userChanged.Task.WaitAsync(requestCt).ConfigureAwait(false);
+                            throw new ServiceResultException(StatusCodes.BadUserAccessDenied);
+                        }
+                        publishAfterChange.TrySetResult(true);
+                        await Task.Delay(50, requestCt).ConfigureAwait(false);
+                        return new PublishResponse
+                        {
+                            ResponseHeader = channel.CreateGoodHeader(),
+                            SubscriptionId = kSubscriptionId,
+                            NotificationMessage = new NotificationMessage
+                            {
+                                SequenceNumber = 1,
+                                PublishTime = DateTime.UtcNow
+                            },
+                            Results = publish.SubscriptionAcknowledgements.ConvertAll(_ => (StatusCode)StatusCodes.Good)
+                        };
+                    default:
+                        return channel.CreateResponse(request);
+                }
+            };
+
+            await using var session = new Session(
+                channel.Channel, harness.Configuration, endpoint,
+                engineFactory: DefaultSubscriptionEngineFactory.Instance);
+            session.MinPublishRequestCount = 1;
+            session.MaxPublishRequestCount = 1;
+            using var subscription = new Subscription(session.MessageContext.Telemetry)
+            {
+                PublishingInterval = 1000,
+                KeepAliveCount = 10,
+                LifetimeCount = 100,
+                PublishingEnabled = true,
+                DisableMonitoredItemCache = true,
+                Priority = 255
+            };
+
+            await session.OpenAsync("classic-user-change", new UserIdentity(), ct).ConfigureAwait(false);
+            Assert.That(session.AddSubscription(subscription), Is.True);
+            await subscription.CreateAsync(ct).ConfigureAwait(false);
+            await publishParked.Task.WaitAsync(ct).ConfigureAwait(false);
+
+            await session.UpdateSessionAsync(new UserIdentity(), default, ct).ConfigureAwait(false);
+            await publishAfterChange.Task.WaitAsync(ct).ConfigureAwait(false);
+
+            Assert.That(session.SubscriptionEngine.BadPublishRequestCount, Is.Zero);
+            await session.CloseAsync(ct).ConfigureAwait(false);
+        }
+
+        /// <summary>
         /// A Publish response for a subscription that is being transferred to the
         /// session cannot be dispatched yet. The default engine must not delete
         /// that subscription on the server as abandoned.
