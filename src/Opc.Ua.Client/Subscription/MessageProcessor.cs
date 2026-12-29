@@ -848,15 +848,16 @@ namespace Opc.Ua.Client.Subscriptions
         /// buffered messages. A failed republish does not hold back the
         /// messages behind it because nothing delivered precedes them.
         /// </summary>
-        private async ValueTask RecoverBeforeFirstMessageAsync(CancellationToken ct)
+        private async ValueTask RecoverBeforeFirstMessageAsync(uint oldest, CancellationToken ct)
         {
-            uint oldest = GetOldestPendingSequenceNumber();
             uint[] available = GetKnownAvailableSequenceNumbers();
             foreach (uint seq in SortAscendingWrapAware(available))
             {
-                if (IsNewerSequenceNumber(oldest, seq))
+                if (IsNewerSequenceNumber(oldest, seq) &&
+                    await TryRepublishAsync(seq, oldest, ct).ConfigureAwait(false))
                 {
-                    await TryRepublishAsync(seq, oldest, ct).ConfigureAwait(false);
+                    LastDataSequenceNumberProcessed = seq;
+                    LastSequenceNumberProcessed = seq;
                 }
             }
             if (TryTakePending(oldest, out IncomingMessage pending))
@@ -1081,7 +1082,8 @@ namespace Opc.Ua.Client.Subscriptions
                 uint previous = LastDataSequenceNumberProcessed;
                 if (previous == 0)
                 {
-                    await RecoverBeforeFirstMessageAsync(ct).ConfigureAwait(false);
+                    await RecoverBeforeFirstMessageAsync(GetOldestPendingSequenceNumber(), ct)
+                        .ConfigureAwait(false);
                     return;
                 }
                 uint oldest = GetOldestPendingSequenceNumber();
@@ -1125,7 +1127,8 @@ namespace Opc.Ua.Client.Subscriptions
                     // Capacity or completion ended the grace of a first
                     // message. There is no gate to skip from.
                     m_gapRecoveryAttempted = true;
-                    await RecoverBeforeFirstMessageAsync(ct).ConfigureAwait(false);
+                    await RecoverBeforeFirstMessageAsync(GetOldestPendingSequenceNumber(), ct)
+                        .ConfigureAwait(false);
                     return;
                 }
 
@@ -1501,7 +1504,13 @@ namespace Opc.Ua.Client.Subscriptions
             uint prevDataSeq = LastDataSequenceNumberProcessed;
             if (prevDataSeq == 0)
             {
-                // Nothing to compare against yet (first message after create).
+                // Recover what the server still holds before the keep-alive.
+                RememberGapAvailability(availableSequenceNumbers, 0, keepAliveSeqNum);
+                if (m_pendingMessages.Count == 0 &&
+                    HasOlderSequenceNumber(keepAliveSeqNum, availableSequenceNumbers))
+                {
+                    await RecoverBeforeFirstMessageAsync(keepAliveSeqNum, ct).ConfigureAwait(false);
+                }
                 return;
             }
             uint delta = unchecked(keepAliveSeqNum - prevDataSeq);
