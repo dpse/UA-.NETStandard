@@ -807,6 +807,38 @@ namespace Opc.Ua.Types.Tests.Nodes
             Assert.That(typeInfo.IsUnknown, Is.False);
         }
 
+        [Test]
+        public void IsInstanceOfDataTypeRejectsNullExtensionObjectForNonStructure()
+        {
+            var typeInfo = TypeInfo.IsInstanceOfDataType(
+                new Variant(ExtensionObject.Null),
+                Ua.DataTypeIds.String,
+                ValueRanks.Scalar,
+                m_namespaceTable,
+                m_typeTable);
+
+            Assert.That(typeInfo.IsUnknown, Is.True);
+        }
+
+        [Test]
+        public void IsInstanceOfDataTypeRejectsExtensionObjectOfOtherType()
+        {
+            m_typeTable.AddSubtype(Ua.DataTypeIds.Structure, NodeId.Null);
+            m_typeTable.AddSubtype(s_dataTypeId, Ua.DataTypeIds.Structure);
+            var extension = new ExtensionObject(
+                new ExpandedNodeId(s_childTypeId),
+                ByteString.From([1, 2, 3]));
+
+            var typeInfo = TypeInfo.IsInstanceOfDataType(
+                new Variant(extension),
+                s_dataTypeId,
+                ValueRanks.Scalar,
+                m_namespaceTable,
+                m_typeTable);
+
+            Assert.That(typeInfo.IsUnknown, Is.True);
+        }
+
         [TestCase(DataTypes.Decimal, true)]
         [TestCase(DataTypes.Number, true)]
         [TestCase(DataTypes.BaseDataType, true)]

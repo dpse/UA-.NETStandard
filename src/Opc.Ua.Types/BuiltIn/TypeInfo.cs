@@ -1465,6 +1465,13 @@ namespace Opc.Ua
                     {
                         return default;
                     }
+
+                    // the null ExtensionObject (Part 6 5.2.2.15) is the null of every
+                    // structure, as an empty variant is (see the BuiltInType.Null case).
+                    if (value.TryGetValue(out ExtensionObject extension) && extension.IsNull)
+                    {
+                        return typeInfo;
+                    }
                 }
 
                 // compare the type tree.
