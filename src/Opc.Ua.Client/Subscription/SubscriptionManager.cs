@@ -1936,6 +1936,25 @@ namespace Opc.Ua.Client.Subscriptions
         }
 
         /// <summary>
+        /// Called before the session sends an ActivateSession request that can change its
+        /// identity. The Server rejects a Publish admitted under the previous identity with
+        /// Bad_UserAccessDenied, which is expected for requests sent before this returns.
+        /// </summary>
+        internal void OnSessionActivating()
+        {
+            Interlocked.Increment(ref m_activationsStarted);
+        }
+
+        /// <summary>
+        /// Called when the ActivateSession request announced by <see cref="OnSessionActivating"/>
+        /// has returned, successfully or not.
+        /// </summary>
+        internal void OnSessionActivationCompleted()
+        {
+            Interlocked.Increment(ref m_activationsCompleted);
+        }
+
+        /// <summary>
         /// Rearms failure reporting only for success from an attempt begun after the reported outage.
         /// An older in-flight response cannot clear a newer failure's notification state.
         /// </summary>
@@ -3634,6 +3653,7 @@ namespace Opc.Ua.Client.Subscriptions
                     bool publishPending = false;
                     long epoch = 0;
                     long requestSequence = 0;
+                    long completedActivations = 0;
                     NodeId publishSessionId = NodeId.Null;
                     // A quiesce can abort this attempt without stopping the worker.
                     var attempt = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -3678,6 +3698,7 @@ namespace Opc.Ua.Client.Subscriptions
                         publishLatencyStart = m_outer.m_timeProvider.GetTimestamp();
                         publishLatencyRunning = true;
                         publishSessionId = m_outer.m_session.SessionId;
+                        completedActivations = Interlocked.Read(ref m_outer.m_activationsCompleted);
                         if (!m_outer.TryCapturePublishDispatch(out epoch, out requestSequence))
                         {
                             m_outer.RequeueAcknowledgements(batch);
@@ -3992,7 +4013,13 @@ namespace Opc.Ua.Client.Subscriptions
                             requestFailed &&
                             error.Code == StatusCodes.BadTimeout &&
                             publishLatency >= s_minOperationTimeout;
-                        if (!serverTimedOut)
+
+                        // a Publish sent before an ActivateSession returned is expected to be rejected.
+                        bool rejectedByActivation =
+                            requestFailed &&
+                            error.Code == StatusCodes.BadUserAccessDenied &&
+                            completedActivations < Interlocked.Read(ref m_outer.m_activationsStarted);
+                        if (!serverTimedOut && !rejectedByActivation)
                         {
                             Interlocked.Increment(ref m_outer.m_badPublishRequestCount);
                         }
@@ -4015,6 +4042,13 @@ namespace Opc.Ua.Client.Subscriptions
                         if (serverTimedOut)
                         {
                             m_logger.PublishTimedOutOnServer(Index, handle);
+                            moreNotifications = true;
+                            continue;
+                        }
+
+                        if (rejectedByActivation)
+                        {
+                            m_logger.PublishRejectedAfterIdentityChange(Index, handle);
                             moreNotifications = true;
                             continue;
                         }
@@ -4586,6 +4620,12 @@ namespace Opc.Ua.Client.Subscriptions
         /// <summary>Publishing lifecycle epoch, guarded by <see cref="m_publishStateLock"/>.</summary>
         private long m_publishEpoch;
 
+        /// <summary>ActivateSession calls of the session that changed or may change its identity.</summary>
+        private long m_activationsStarted;
+
+        /// <summary>The calls of <see cref="m_activationsStarted"/> that have returned.</summary>
+        private long m_activationsCompleted;
+
         /// <summary>Attempt sequence, guarded by <see cref="m_publishStateLock"/>.</summary>
         private long m_publishRequestSequence;
 
@@ -4902,6 +4942,14 @@ namespace Opc.Ua.Client.Subscriptions
             Message = "PUBLISH Worker #{Handle}-{Id} - Publish timed out on the server; not counted " +
                 "towards the error backoff.")]
         public static partial void PublishTimedOutOnServer(
+            this ILogger logger,
+            int handle,
+            uint id);
+
+        [LoggerMessage(EventId = ClientEventIds.SubscriptionManagerContinued + 7, Level = LogLevel.Debug,
+            Message = "PUBLISH Worker #{Handle}-{Id} - Publish sent before the session was activated " +
+                "with a new identity was rejected; sending a new one.")]
+        public static partial void PublishRejectedAfterIdentityChange(
             this ILogger logger,
             int handle,
             uint id);
