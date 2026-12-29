@@ -647,39 +647,16 @@ namespace Opc.Ua.PubSub.Udp
             }
             try
             {
-                if (m_datagramIo is not null)
+                try
                 {
-                    await m_datagramIo.SendAsync(payload, actualDestination ??
-                        throw new InvalidOperationException("UDP transport has no send destination configured."),
+                    await SendDatagramAsync(socket, destination, actualDestination, isConnectedSocket, payload,
                         cancellationToken).ConfigureAwait(false);
                 }
-                else if (isConnectedSocket)
+                catch (SocketException ex) when (ex.SocketErrorCode == SocketError.ConnectionRefused)
                 {
-#if NET8_0_OR_GREATER
-                    await socket.SendAsync(payload, SocketFlags.None, cancellationToken)
-                        .ConfigureAwait(false);
-#else
-                    cancellationToken.ThrowIfCancellationRequested();
-                    ArraySegment<byte> segment = ToSegment(payload);
-                    await socket.SendAsync(segment, SocketFlags.None).ConfigureAwait(false);
-#endif
-                }
-                else
-                {
-                    if (destination is null)
-                    {
-                        throw new InvalidOperationException(
-                            "UDP transport has no send destination configured.");
-                    }
-#if NET8_0_OR_GREATER
-                    await socket.SendToAsync(payload, SocketFlags.None, destination, cancellationToken)
-                        .ConfigureAwait(false);
-#else
-                    cancellationToken.ThrowIfCancellationRequested();
-                    ArraySegment<byte> segment = ToSegment(payload);
-                    await socket.SendToAsync(segment, SocketFlags.None, destination)
-                        .ConfigureAwait(false);
-#endif
+                    // The error belongs to an earlier datagram and this one was not sent: send it again.
+                    await SendDatagramAsync(socket, destination, actualDestination, isConnectedSocket, payload,
+                        cancellationToken).ConfigureAwait(false);
                 }
                 m_diagnostics?.Increment(PubSubDiagnosticsCounterKind.SentNetworkMessages);
             }
@@ -690,6 +667,50 @@ namespace Opc.Ua.PubSub.Udp
                     m_connection.Name,
                     destination?.ToString() ?? LocalSendStateLabel);
                 throw;
+            }
+        }
+
+        private async ValueTask SendDatagramAsync(
+            Socket socket,
+            IPEndPoint? destination,
+            IPEndPoint? actualDestination,
+            bool isConnectedSocket,
+            ReadOnlyMemory<byte> payload,
+            CancellationToken cancellationToken)
+        {
+            if (m_datagramIo is not null)
+            {
+                await m_datagramIo.SendAsync(payload, actualDestination ??
+                    throw new InvalidOperationException("UDP transport has no send destination configured."),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            else if (isConnectedSocket)
+            {
+#if NET8_0_OR_GREATER
+                await socket.SendAsync(payload, SocketFlags.None, cancellationToken)
+                    .ConfigureAwait(false);
+#else
+                cancellationToken.ThrowIfCancellationRequested();
+                ArraySegment<byte> segment = ToSegment(payload);
+                await socket.SendAsync(segment, SocketFlags.None).ConfigureAwait(false);
+#endif
+            }
+            else
+            {
+                if (destination is null)
+                {
+                    throw new InvalidOperationException(
+                        "UDP transport has no send destination configured.");
+                }
+#if NET8_0_OR_GREATER
+                await socket.SendToAsync(payload, SocketFlags.None, destination, cancellationToken)
+                    .ConfigureAwait(false);
+#else
+                cancellationToken.ThrowIfCancellationRequested();
+                ArraySegment<byte> segment = ToSegment(payload);
+                await socket.SendToAsync(segment, SocketFlags.None, destination)
+                    .ConfigureAwait(false);
+#endif
             }
         }
 
