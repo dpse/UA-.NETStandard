@@ -168,6 +168,58 @@ namespace Opc.Ua.Server.Tests
         }
 
         /// <summary>
+        /// Verifies that a data change is published in the locale the session prefers when the
+        /// response is sent, not in the locale of the time the Publish request was queued.
+        /// </summary>
+        [Test]
+        public void PublishSelectsTranslationOfCurrentSessionLocales()
+        {
+            ITelemetryContext telemetry = NUnitTelemetryContext.Create();
+            ILogger logger = telemetry.CreateLogger<MonitoredItemTests>();
+            using var queueFactory = new MonitoredItemQueueFactory(telemetry);
+            Mock<IServerInternal> serverMock = CreateServerMock(telemetry, queueFactory);
+            using var resourceManager = new ResourceManager(new ApplicationConfiguration(telemetry));
+            serverMock.Setup(s => s.ResourceManager).Returns(resourceManager);
+            var session = new Mock<ISession>();
+            session.Setup(s => s.PreferredLocales).Returns(["en-US"]);
+            using var monitoredItem = new DataChangeMonitoredItem(
+                serverMock.Object,
+                new Mock<IAsyncNodeManager>().Object,
+                null!,
+                1,
+                2,
+                new ReadValueId { NodeId = new NodeId("V", 1), AttributeId = Attributes.Value },
+                DiagnosticsMasks.None,
+                TimestampsToReturn.Both,
+                MonitoringMode.Reporting,
+                3,
+                null,
+                null,
+                null,
+                0,
+                10,
+                discardOldest: false,
+                sourceSamplingInterval: 0);
+            var text = new LocalizedText(new Dictionary<string, string>
+            {
+                { "en-US", "Hello" },
+                { "de-DE", "Hallo" }
+            });
+            using var context = new OperationContext(session.Object, DiagnosticsMasks.None);
+
+            session.Setup(s => s.PreferredLocales).Returns(["de-DE"]);
+            monitoredItem.QueueValue(new DataValue(Variant.From(text)), ServiceResult.Good);
+            var notifications = new Queue<MonitoredItemNotification>();
+            var diagnostics = new Queue<DiagnosticInfo>();
+            monitoredItem.Publish(context, notifications, diagnostics, 1, logger);
+
+            Assert.That(notifications, Has.Count.EqualTo(1));
+            Assert.That(notifications.Peek().Value.WrappedValue.TryGetValue(out LocalizedText published), Is.True);
+            Assert.That(published.Locale, Is.EqualTo("de-DE"));
+            Assert.That(published.Text, Is.EqualTo("Hallo"));
+        }
+
+        /// <summary>
         /// Selects nested unit texts for an event field without modifying the source event value.
         /// </summary>
         [TestCase(false)]
