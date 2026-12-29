@@ -5,11 +5,13 @@
 // making CA2000 noisy without a real leak risk. Disabled file-level for the suite.
 #pragma warning disable CA2000
 using System;
+using System.Formats.Asn1;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using System.Text;
 using System.Threading.Tasks;
 using Microsoft.Extensions.Time.Testing;
 using NUnit.Framework;
@@ -281,6 +283,60 @@ namespace Opc.Ua.Core.Tests.Security.Certificates
 
             bool deleted = await store.DeleteAsync(cert.Thumbprint).ConfigureAwait(false);
             Assert.That(deleted, Is.True);
+        }
+
+        [TestCase("Ctrl\u0001Name", 1)]
+        [TestCase("Tab\tName", 1)]
+        [TestCase("Line\nFeed", 1)]
+        [TestCase("a", 300)]
+        [TestCase("\u00e4", 120)]
+        [TestCase("\U0001F600", 70)]
+        public async Task AddAsyncWithCommonNameThatIsNoFileNameStoresCertificateAsync(string part, int count)
+        {
+            using var store = new DirectoryCertificateStore(m_telemetry);
+            store.Open(m_tempDir);
+
+            using Certificate cert = CertificateBuilder
+                .Create(CreateSubject(string.Concat(Enumerable.Repeat(part, count))))
+                .SetLifeTime(365)
+                .CreateForRSA();
+
+            await store.AddAsync(cert).ConfigureAwait(false);
+
+            string privateKeyPath = store.GetPrivateKeyFilePath(cert.Thumbprint)!;
+            string publicKeyPath = store.GetPublicKeyFilePath(cert.Thumbprint)!;
+            Assert.That(File.Exists(privateKeyPath), Is.True);
+            Assert.That(File.Exists(publicKeyPath), Is.True);
+            foreach (string path in new[] { privateKeyPath, publicKeyPath })
+            {
+                string fileName = Path.GetFileName(path);
+                Assert.That(fileName.Any(char.IsControl), Is.False);
+                Assert.That(Encoding.UTF8.GetByteCount(fileName), Is.LessThanOrEqualTo(255));
+                Assert.That(fileName, Does.Contain(cert.Thumbprint));
+            }
+
+            using var verifyStore = new DirectoryCertificateStore(m_telemetry);
+            verifyStore.Open(m_tempDir);
+            using CertificateCollection found = await verifyStore.FindByThumbprintAsync(cert.Thumbprint)
+                .ConfigureAwait(false);
+            Assert.That(found, Has.Count.EqualTo(1));
+        }
+
+        /// <summary>
+        /// Encodes a subject with one UTF8String common name without the
+        /// string parser, so any character reaches the certificate.
+        /// </summary>
+        private static X500DistinguishedName CreateSubject(string commonName)
+        {
+            var writer = new AsnWriter(AsnEncodingRules.DER);
+            using (writer.PushSequence())
+            using (writer.PushSetOf())
+            using (writer.PushSequence())
+            {
+                writer.WriteObjectIdentifier("2.5.4.3");
+                writer.WriteCharacterString(UniversalTagNumber.UTF8String, commonName);
+            }
+            return new X500DistinguishedName(writer.Encode());
         }
 
         [Test]
@@ -1047,6 +1103,28 @@ namespace Opc.Ua.Core.Tests.Security.Certificates
             verifyStore.Open(m_tempDir);
             using CertificateCollection found = await verifyStore.EnumerateAsync().ConfigureAwait(false);
             Assert.That(found, Has.Count.EqualTo(3));
+        }
+
+        [Test]
+        public async Task AddRejectedAsyncWithControlCharacterInCommonNameStoresWholeChainAsync()
+        {
+            using var store = new DirectoryCertificateStore(m_telemetry);
+            store.Open(m_tempDir);
+
+            using Certificate odd = CertificateBuilder.Create(CreateSubject("Ctrl\u0001Peer")).CreateForRSA();
+            using Certificate plain = CertificateBuilder.Create("CN=PlainPeer").CreateForRSA();
+            using var oddPublicKey = Certificate.FromRawData(odd.RawData);
+            using var plainPublicKey = Certificate.FromRawData(plain.RawData);
+            using var certs = new CertificateCollection { oddPublicKey, plainPublicKey };
+
+            await store.AddRejectedAsync(certs, 5).ConfigureAwait(false);
+
+            using var verifyStore = new DirectoryCertificateStore(m_telemetry);
+            verifyStore.Open(m_tempDir);
+            using CertificateCollection found = await verifyStore.EnumerateAsync().ConfigureAwait(false);
+            Assert.That(
+                found.Select(c => c.Thumbprint),
+                Is.EquivalentTo(new[] { odd.Thumbprint, plain.Thumbprint }));
         }
 
         [Test]
