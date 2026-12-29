@@ -335,6 +335,85 @@ namespace Opc.Ua.Core.Tests.Stack.State
         }
 
         /// <summary>
+        /// A refresh during a change that has no new EventId yet reports the last reported
+        /// state with its EventId (Part 9 5.5.7), not the new values under the old EventId.
+        /// </summary>
+        [Test]
+        public void RefreshDuringUnreportedChangeReportsTheLastReportedState()
+        {
+            TestAlarm alarm = CreateAlarm();
+            List<IFilterTarget> events = MonitorEvents(alarm);
+            alarm.SetActiveState(m_context, true);
+            alarm.SetAcknowledgedState(m_context, true);
+            ByteString reportedEventId = Report(alarm);
+
+            alarm.SetSeverity(m_context, EventSeverity.High);
+            alarm.SetAcknowledgedState(m_context, false);
+            var refreshed = new List<IFilterTarget>();
+            alarm.ConditionRefresh(m_context, refreshed, true);
+
+            Assert.That(refreshed, Has.Count.EqualTo(1));
+            Assert.That(refreshed[0], Is.InstanceOf<InstanceStateSnapshot>());
+            Assert.That(refreshed[0], Is.Not.SameAs(events[^1]));
+            Assert.That(((InstanceStateSnapshot)refreshed[0]).Handle, Is.SameAs(alarm));
+            Assert.That(ReadField(refreshed[0], BrowseNames.EventId), Is.EqualTo(Variant.From(reportedEventId)));
+            Assert.That(
+                ReadField(refreshed[0], BrowseNames.AckedState, BrowseNames.Id),
+                Is.EqualTo(Variant.From(true)));
+            Assert.That(
+                ReadField(refreshed[0], BrowseNames.Severity),
+                Is.Not.EqualTo(Variant.From((ushort)EventSeverity.High)));
+        }
+
+        /// <summary>
+        /// A condition that has not reported an event has no EventId, so a refresh during its
+        /// first activation reports nothing.
+        /// </summary>
+        [Test]
+        public void RefreshDuringFirstActivationReportsNothing()
+        {
+            TestAlarm alarm = CreateAlarm();
+            MonitorEvents(alarm);
+            alarm.SetActiveState(m_context, true);
+            Assert.That(alarm.Retain!.Value, Is.True);
+            Assert.That(alarm.EventId!.Value.IsEmpty, Is.True);
+
+            var refreshed = new List<IFilterTarget>();
+            alarm.ConditionRefresh(m_context, refreshed, true);
+
+            Assert.That(refreshed, Is.Empty);
+        }
+
+        /// <summary>
+        /// Once a change has its new EventId, or the condition itself was reported, a refresh
+        /// reports the condition as it is.
+        /// </summary>
+        [Test]
+        public void RefreshAfterCompletedChangeReportsTheCondition()
+        {
+            TestAlarm alarm = CreateAlarm();
+            MonitorEvents(alarm);
+            alarm.SetActiveState(m_context, true);
+            Report(alarm);
+
+            // completed without a report, as when no client monitors the condition.
+            alarm.SetAcknowledgedState(m_context, false);
+            alarm.EventId!.Value = Uuid.NewUuid().ToByteString();
+            var refreshed = new List<IFilterTarget>();
+            alarm.ConditionRefresh(m_context, refreshed, true);
+            Assert.That(refreshed, Has.Count.EqualTo(1));
+            Assert.That(refreshed[0], Is.SameAs(alarm));
+
+            // a report of the live condition replaces the remembered snapshot.
+            Report(alarm);
+            alarm.ReportEvent(m_context, alarm);
+            refreshed.Clear();
+            alarm.ConditionRefresh(m_context, refreshed, true);
+            Assert.That(refreshed, Has.Count.EqualTo(1));
+            Assert.That(refreshed[0], Is.SameAs(alarm));
+        }
+
+        /// <summary>
         /// A4-4: replacing or removing a branch entry by EventId never leaves a second entry
         /// of the same branch behind.
         /// </summary>
@@ -508,6 +587,27 @@ namespace Opc.Ua.Core.Tests.Stack.State
             condition.SetAreEventsMonitored(m_context, true, false);
             condition.OnReportEvent = (_, _, e) => events.Add(e);
             return events;
+        }
+
+        private ByteString Report(ConditionState condition)
+        {
+            condition.EventId!.Value = Uuid.NewUuid().ToByteString();
+            condition.ClearChangeMasks(m_context, true);
+            var snapshot = new InstanceStateSnapshot();
+            snapshot.Initialize(m_context, condition);
+            condition.ReportEvent(m_context, snapshot);
+            return condition.EventId.Value;
+        }
+
+        private static Variant ReadField(IFilterTarget e, string name)
+        {
+            return e.GetAttributeValue(null!, default, [QualifiedName.From(name)], Attributes.Value, default);
+        }
+
+        private static Variant ReadField(IFilterTarget e, string name, string child)
+        {
+            return e.GetAttributeValue(
+                null!, default, [QualifiedName.From(name), QualifiedName.From(child)], Attributes.Value, default);
         }
 
         private static T FindEvent<T>(List<IFilterTarget> events)
